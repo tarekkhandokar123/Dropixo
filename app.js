@@ -1,108 +1,122 @@
 'use strict';
 /* =====================================================================
-   DROPIXO — Telegram Mini App (localhost / localStorage version)
-   পরে ডাটাবেজ হলে শুধু "DB" অবজেক্টের ভেতরের ফাংশনগুলো API call দিয়ে বদলাতে হবে।
+   DROPIXO — Telegram Mini App (local build, data kept in localStorage)
+   When the real backend is ready, replace the functions in the DB object.
    ===================================================================== */
 
-/* ------------------------------ CONFIG ------------------------------ */
 const CONFIG = {
   APP_NAME: 'Dropixo',
-  TOKEN: 'DPX',                       // অ্যাপের টোকেনের নাম (পরিবর্তন করতে পারো)
+  TOKEN: 'DPX',
   BOT_USERNAME: 'DropixoBot',
-  APP_SHORT_NAME: '',                 // BotFather-এ mini app short name থাকলে বসাও, না থাকলে ?start= লিংক হবে
-  NAME_MAX: 12,                       // হেডারে নামের সর্বোচ্চ অক্ষর
+  APP_SHORT_NAME: '',                 // BotFather mini app short name (optional)
+  API_URL: '',                        // '' = same origin (server.js)
+  NAME_MAX: 12,
 
-  DAILY: [2, 3, 4, 3, 4, 3, 4],       // ৭ দিনের ডেইলি বোনাস
+  DAILY: [2, 3, 4, 3, 4, 3, 4],
 
-  RATE: 10000,                        // 1 USDT = 10,000 coin
-  FEE: 0.10,                          // convert fee 10%
-  MIN_WITHDRAW: 1,                    // USDT
+  RATE: 10000,                        // 1 USDT = 10,000 coins
+  FEE: 0.10,
+  MIN_WITHDRAW: 1,
   DEPOSIT_ADDRESS: '0x6e27f1aba0cc4e0a39e43efa71c4c2ce9ff46106',
 
-  TASK_WAIT_MS: 8000,                 // টাস্ক ওপেন করার কতক্ষণ পর Claim করা যাবে
-  SIMULATE_ADS: true,                 // localhost-এ ফেক অ্যাড (৫ সেকেন্ড টাইমার). আসল SDK বসালে false করবে
+  TASK_VERIFY_MS: 8000,
+  SIMULATE_ADS: true,                 // set to false once real ad SDKs are configured
   AD_SECONDS: 5,
 
-  ADS: [                              // ৪টা অ্যাড নেটওয়ার্ক
+  SHARE_FALLBACK_TEXT: 'Dropixo — watch ads, complete tasks & earn USDT.',
+
+  ADS: [
     { id: 'monetag', name: 'Monetag', reward: 5, limit: 10, color: '#7c3aed', zoneId: '' },
     { id: 'adexium', name: 'Adexium', reward: 5, limit: 10, color: '#0ea5e9', widgetId: '' },
     { id: 'adsgram', name: 'Adsgram', reward: 5, limit: 10, color: '#f97316', blockId: '' },
     { id: 'tadsads', name: 'Tadsads', reward: 5, limit: 10, color: '#10b981', widgetId: '' }
   ],
 
-  // এডমিন প্যানেল থেকে যে টাস্ক সেট হবে (এখন ডামি; পরে ডাটাবেজ থেকে আসবে)
+  // Tasks configured by the admin (will come from the database later)
   ADMIN_TASKS: [
     { id: 'a1', cat: 'channel', title: 'Join Dropixo Channel', link: 'https://t.me/telegram', reward: 50 },
     { id: 'a2', cat: 'bot',     title: 'Start Partner Bot',    link: 'https://t.me/BotFather', reward: 80 },
     { id: 'a3', cat: 'web',     title: 'Visit Our Website',    link: 'https://telegram.org',   reward: 30 }
-  ],
-
-  // Refer পোস্ট
-  POST_IMAGE: 'https://t.me/dogscoin_channel/667',
-  POST_TITLE: '🚀 Dropixo — Watch Ads, Complete Tasks & Earn USDT!',
-  POST_TEXT:  '💎 Daily bonus every day\n🎯 Easy tasks, instant rewards\n💸 Withdraw USDT (BEP20)\n\n👇 Join now and start earning!',
-  POST_BUTTON:'🎁 Join Dropixo & Claim Bonus'
+  ]
 };
 
-/* ------------------------------ HELPERS ------------------------------ */
+/* ------------------------------ helpers ------------------------------ */
 const $  = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmt = (n, d = 0) => Number(n).toLocaleString('en-US', { maximumFractionDigits: d });
+const fmtBal = n => fmt(n, 2);
 const dayKey = (d = new Date()) => `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-function toast(msg) {
-  const t = $('#toast'); t.textContent = msg; t.classList.add('show');
-  clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('show'), 2200);
-}
-function copy(text, msg = 'Copied ✅') {
-  const done = () => toast(msg);
-  if (navigator.clipboard) navigator.clipboard.writeText(text).then(done).catch(() => fallback());
-  else fallback();
-  function fallback() {
-    const i = document.createElement('textarea'); i.value = text; document.body.appendChild(i);
-    i.select(); document.execCommand('copy'); i.remove(); done();
-  }
-}
-function haptic(type = 'light') { try { tg?.HapticFeedback?.impactOccurred(type); } catch (e) {} }
+const tg = window.Telegram?.WebApp;
+const inTG = !!(tg && tg.initData);
+const atLeast = v => { try { return tg.isVersionAtLeast(v); } catch (e) { return false; } };
 
-/* ------------------------------ ICONS ------------------------------ */
-const svg = (p, extra = '') => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" ${extra}>${p}</svg>`;
+const haptic = {
+  tap()  { try { tg.HapticFeedback.impactOccurred('light'); } catch (e) {} },
+  tick() { try { tg.HapticFeedback.selectionChanged(); } catch (e) {} },
+  ok()   { try { tg.HapticFeedback.notificationOccurred('success'); } catch (e) {} },
+  err()  { try { tg.HapticFeedback.notificationOccurred('error'); } catch (e) {} }
+};
+function toast(msg, isErr = false) {
+  const t = $('#toast'); t.textContent = msg; t.classList.toggle('err', isErr); t.classList.add('show');
+  isErr ? haptic.err() : haptic.ok();
+  clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('show'), 2300);
+}
+function copy(text, msg = 'Copied to clipboard') {
+  const done = () => toast(msg);
+  const fb = () => { const i = document.createElement('textarea'); i.value = text; document.body.appendChild(i); i.select(); document.execCommand('copy'); i.remove(); done(); };
+  navigator.clipboard ? navigator.clipboard.writeText(text).then(done).catch(fb) : fb();
+}
+function confirmBox(msg) {
+  return new Promise(r => (inTG && tg.showConfirm) ? tg.showConfirm(msg, r) : r(window.confirm(msg)));
+}
+function floatText(text, el) {
+  const b = el.getBoundingClientRect(), f = document.createElement('div');
+  f.className = 'floaty'; f.textContent = text;
+  f.style.left = (b.left + b.width / 2 - 20) + 'px'; f.style.top = (b.top - 6) + 'px';
+  document.body.appendChild(f); setTimeout(() => f.remove(), 1100);
+}
+function openLink(url) {
+  try {
+    if (inTG && /^https?:\/\/t\.me\//.test(url)) tg.openTelegramLink(url);
+    else if (inTG) tg.openLink(url);
+    else window.open(url, '_blank');
+  } catch (e) { window.open(url, '_blank'); }
+}
+
+/* ------------------------------ icons ------------------------------ */
+const svg = (p, w = 2) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round">${p}</svg>`;
 const ICON = {
-  earn:    svg('<circle cx="12" cy="12" r="9"/><path d="M12 7v10M9.5 9.5c0-1 1-1.7 2.5-1.7s2.5.7 2.5 1.7-1 1.6-2.5 1.9-2.5.9-2.5 1.9 1 1.8 2.5 1.8 2.5-.8 2.5-1.8"/>'),
-  task:    svg('<rect x="4" y="3" width="16" height="18" rx="3"/><path d="m8.5 12 2.5 2.5 4.5-5"/>'),
-  refer:   svg('<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.6-3.6 3.2-5.5 6.5-5.5s5.9 1.9 6.5 5.5M18 8v6M15 11h6"/>'),
-  profile: svg('<circle cx="12" cy="8" r="4"/><path d="M4 21c.8-4.2 4-6.5 8-6.5s7.200 2.300 8 6.500"/>'),
+  earn:    svg('<circle cx="12" cy="12" r="9"/><path d="M14.5 9.2c-.5-.8-1.4-1.2-2.5-1.2-1.500 0-2.500.8-2.500 1.900s1 1.600 2.500 1.900 2.500.8 2.500 1.900-1 1.900-2.500 1.900c-1.100 0-2-.4-2.500-1.200M12 6.500V8m0 8v1.500"/>'),
+  task:    svg('<rect x="4" y="3" width="16" height="18" rx="4"/><path d="m8.500 12 2.500 2.500 4.500-5"/>'),
+  refer:   svg('<circle cx="9" cy="8" r="3.500"/><path d="M2.500 20c.6-3.600 3.200-5.500 6.500-5.500s5.900 1.900 6.500 5.500M18 8v6M15 11h6"/>'),
+  profile: svg('<circle cx="12" cy="8" r="4"/><path d="M4 21c.8-4.200 4-6.500 8-6.500s7.200 2.300 8 6.500"/>'),
   channel: svg('<path d="m21 4-18 7 5.500 2L10 20l3-4.500 4.500 3.500z"/><path d="m8.500 13 8-6"/>'),
-  bot:     svg('<rect x="4" y="8" width="16" height="11" rx="3"/><path d="M12 8V4M9 13.500v1M15 13.500v1"/><circle cx="12" cy="3.500" r="1"/>'),
+  bot:     svg('<rect x="4" y="8" width="16" height="11" rx="3"/><path d="M12 8V5M9 13.500v1M15 13.500v1"/><circle cx="12" cy="4" r="1"/>'),
   web:     svg('<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/>'),
   play:    svg('<path d="m8 5 11 7-11 7z"/>'),
-  send:    svg('<path d="M7 17 17 7M8 7h9v9"/>', 'stroke-width="2.600"'),
-  receive: svg('<path d="M12 5v14M6 13l6 6 6-6"/>', 'stroke-width="2.600"'),
-  swap:    svg('<path d="M4 10a8 8 0 0 1 14-4l2 2M20 14a8 8 0 0 1-14 4l-2-2M20 4v4h-4M4 20v-4h4"/>', 'stroke-width="2.400"'),
+  send:    svg('<path d="M7 17 17 7M8 7h9v9"/>', 2.600),
+  receive: svg('<path d="M12 5v14M6 13l6 6 6-6"/>', 2.600),
+  swap:    svg('<path d="M4 10a8 8 0 0 1 14-4l2 2M20 14a8 8 0 0 1-14 4l-2-2M20 4v4h-4M4 20v-4h4"/>', 2.400),
   copy:    svg('<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/>'),
   share:   svg('<path d="M4 12v7a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-7M16 6l-4-4-4 4M12 2v13"/>'),
   plus:    svg('<path d="M12 5v14M5 12h14"/>'),
-  trash:   svg('<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>')
+  trash:   svg('<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>'),
+  close:   svg('<path d="M6 6l12 12M18 6 6 18"/>', 2.400)
 };
 
-/* ------------------------------ USER ------------------------------ */
-const tg = window.Telegram?.WebApp;
-if (tg) {
-  tg.ready(); tg.expand();
-  try { tg.setHeaderColor('#120b2e'); tg.setBackgroundColor('#120b2e'); tg.disableVerticalSwipes?.(); } catch (e) {}
-}
-// Telegram-এর বাইরে (localhost ব্রাউজারে) টেস্ট ইউজার
-const tgUser = tg?.initDataUnsafe?.user || { id: 100000001, first_name: 'Test', last_name: 'User Dropixo Demo', photo_url: '' };
+/* ------------------------------ user ------------------------------ */
+const tgUser = tg?.initDataUnsafe?.user || { id: 100000001, first_name: 'Alex', last_name: 'Morgan', photo_url: '' };
 const fullName = [tgUser.first_name, tgUser.last_name].filter(Boolean).join(' ') || 'User';
 
 function initialsAvatar(name) {
   const ch = ([...name.trim()][0] || 'U').toUpperCase();
-  const s = `<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#c84ff0"/><stop offset="1" stop-color="#4b3bff"/></linearGradient></defs><rect width="96" height="96" fill="url(#g)"/><text x="48" y="64" font-size="46" font-family="Arial" font-weight="700" text-anchor="middle" fill="#fff">${esc(ch)}</text></svg>`;
+  const s = `<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#c14ff5"/><stop offset="1" stop-color="#5b3bff"/></linearGradient></defs><rect width="96" height="96" fill="url(#g)"/><text x="48" y="65" font-size="46" font-family="Arial" font-weight="700" text-anchor="middle" fill="#fff">${esc(ch)}</text></svg>`;
   return 'data:image/svg+xml;utf8,' + encodeURIComponent(s);
 }
-// প্রোফাইল পিকচার: সরাসরি Telegram থেকে; একবার নিয়ে ক্যাশ করা হয় (প্রতিবার DB থেকে নয়)
+// Profile photo comes straight from Telegram and is cached locally (no database fetch on every open)
 function getAvatar() {
   const k = 'dropixo_avatar_' + tgUser.id;
   if (tgUser.photo_url) { try { localStorage.setItem(k, tgUser.photo_url); } catch (e) {} return tgUser.photo_url; }
@@ -111,118 +125,178 @@ function getAvatar() {
 const AVATAR = getAvatar();
 const shortName = n => { const a = [...n]; return a.length > CONFIG.NAME_MAX ? a.slice(0, CONFIG.NAME_MAX).join('') + '…' : n; };
 
-/* ------------------------------ STATE / "DB" ------------------------------ */
+/* ------------------------------ state ------------------------------ */
 const DB = {
-  key: 'dropixo_v1_' + tgUser.id,
+  key: 'dropixo_v2_' + tgUser.id,
   load() {
     let s = null; try { s = JSON.parse(localStorage.getItem(this.key)); } catch (e) {}
-    return Object.assign({
-      coin: 0, usdt: 0, ticket: 0,
-      dayIdx: 0, lastClaim: '',
-      adDay: '', adCount: {},
-      started: {}, done: {},
-      refs: 0, referrer: null, history: []
-    }, s || {});
+    return Object.assign({ coin: 0, usdt: 0, ticket: 0, dayIdx: 0, lastClaim: '', adDay: '', adCount: {},
+      started: {}, done: {}, refs: 0, referrer: null, history: [] }, s || {});
   },
   save() { try { localStorage.setItem(this.key, JSON.stringify(S)); } catch (e) {} },
-  loadTasks() { try { return JSON.parse(localStorage.getItem('dropixo_custom_tasks')) || []; } catch (e) { return []; } },
+  tasks() { try { return JSON.parse(localStorage.getItem('dropixo_custom_tasks')) || []; } catch (e) { return []; } },
   saveTasks(t) { localStorage.setItem('dropixo_custom_tasks', JSON.stringify(t)); }
 };
 let S = DB.load();
-
 (function boot() {
   const today = dayKey(), yest = dayKey(new Date(Date.now() - 864e5));
-  if (S.lastClaim !== today && S.lastClaim !== yest) S.dayIdx = 0;   // একদিন মিস করলে আবার ১ম দিন
+  if (S.lastClaim !== today && S.lastClaim !== yest) S.dayIdx = 0;
   if (S.adDay !== today) { S.adDay = today; S.adCount = {}; }
-  const sp = tg?.initDataUnsafe?.start_param;                        // রেফারার ধরা
+  const sp = tg?.initDataUnsafe?.start_param;
   if (sp && sp.startsWith('ref_') && !S.referrer && sp.slice(4) !== String(tgUser.id)) S.referrer = sp.slice(4);
   DB.save();
 })();
-
-function addHistory(type, text, amount, unit) {
-  S.history.unshift({ type, text, amount, unit, t: Date.now() });
+function addHistory(text, amount, unit) {
+  S.history.unshift({ text, amount, unit, t: Date.now() });
   S.history = S.history.slice(0, 20);
 }
+
+let shownBal = 0;
 function renderHeader() {
-  $('#hAvatar').src = AVATAR;
+  const av = $('#hAvatar'); av.src = AVATAR; av.onerror = () => { av.onerror = null; av.src = initialsAvatar(fullName); };
   $('#hName').textContent = shortName(fullName);
-  $('#hBal').textContent = fmt(S.coin, 2).replace(/\.00$/, '');
+  const el = $('#hBal'), from = shownBal, to = S.coin; shownBal = to;
+  if (from === to) { el.textContent = fmtBal(to); return; }
+  const t0 = performance.now();
+  const step = t => { const k = Math.min(1, (t - t0) / 700); el.textContent = fmtBal(from + (to - from) * (1 - Math.pow(1 - k, 3))); if (k < 1) requestAnimationFrame(step); };
+  requestAnimationFrame(step);
 }
 
-/* ------------------------------ SHEET ------------------------------ */
-function openSheet(html) {
+/* ------------------------------ Telegram native UI ------------------------------ */
+let mainHandler = null;
+function setPrimary(text, fn) {
+  const b = $('#pBtn');
+  if (inTG && tg.MainButton) {
+    clearPrimary(); mainHandler = fn;
+    tg.MainButton.setParams({ text, is_visible: true, is_active: true, color: '#8b3dff', text_color: '#ffffff' });
+    tg.MainButton.onClick(mainHandler);
+    if (b) b.style.display = 'none';
+  } else if (b) { b.textContent = text; b.onclick = fn; }
+}
+function clearPrimary() {
+  if (inTG && tg.MainButton) {
+    if (mainHandler) tg.MainButton.offClick(mainHandler);
+    mainHandler = null; tg.MainButton.hideProgress(); tg.MainButton.hide();
+  }
+}
+function busy(on) {
+  if (inTG && tg.MainButton) { on ? tg.MainButton.showProgress(false) : tg.MainButton.hideProgress(); }
+  const b = $('#pBtn'); if (b) b.classList.toggle('busy', on);
+}
+const sheetOpen = () => !$('#sheet').classList.contains('hidden');
+function updateBack() {
+  if (!inTG || !tg.BackButton) return;
+  (sheetOpen() || page !== 'earn') ? tg.BackButton.show() : tg.BackButton.hide();
+}
+if (inTG) {
+  tg.ready(); tg.expand();
+  try {
+    tg.setHeaderColor('#0b0720'); tg.setBackgroundColor('#0b0720');
+    if (atLeast('7.10')) tg.setBottomBarColor('#0b0720');
+    tg.disableVerticalSwipes?.();
+    tg.BackButton.onClick(() => { haptic.tap(); sheetOpen() ? closeSheet() : go('earn'); });
+  } catch (e) {}
+}
+
+/* ------------------------------ sheet ------------------------------ */
+function openSheet(title, body, primaryText, primaryFn) {
   const w = $('#sheet');
-  w.innerHTML = `<div class="sheet"><div class="grab"></div>${html}</div>`;
+  w.innerHTML = `<div class="sheet"><div class="grab"></div>
+    <div class="sh-head"><h3>${esc(title)}</h3><button class="sh-x" id="shX">${ICON.close}</button></div>
+    ${body}${primaryText ? '<div style="height:16px"></div><button class="btn full" id="pBtn"></button>' : ''}</div>`;
   w.classList.remove('hidden');
   w.onclick = e => { if (e.target === w && !w.dataset.lock) closeSheet(); };
+  $('#shX').onclick = () => { if (!w.dataset.lock) closeSheet(); };
+  if (primaryText) setPrimary(primaryText, primaryFn); else clearPrimary();
+  updateBack();
 }
-function closeSheet() { const w = $('#sheet'); w.classList.add('hidden'); w.innerHTML = ''; delete w.dataset.lock; }
+function closeSheet() {
+  const w = $('#sheet'); w.classList.add('hidden'); w.innerHTML = ''; delete w.dataset.lock;
+  clearPrimary(); updateBack();
+}
 
-/* ------------------------------ ROUTER ------------------------------ */
+/* ------------------------------ router ------------------------------ */
+const NAV = [['earn', 'Earn'], ['task', 'Tasks'], ['refer', 'Refer'], ['profile', 'Profile']];
 const PAGES = { earn: renderEarn, task: renderTask, refer: renderRefer, profile: renderProfile };
-const NAV = [['earn', 'Earn'], ['task', 'Task'], ['refer', 'Refer'], ['profile', 'Profile']];
-let page = 'earn', taskCat = 'channel';
+let page = 'earn', taskCat = 'channel', timers = [];
 
-function go(p) {
+function go(p, silent) {
+  timers.forEach(clearInterval); timers = [];
+  if (p !== page && !silent) haptic.tick();
   page = p;
-  $('#tabbar').innerHTML = NAV.map(([id, label]) =>
-    `<button class="tab ${id === p ? 'on' : ''}" data-p="${id}">${ICON[id]}<span>${label}</span></button>`).join('');
-  $$('#tabbar .tab').forEach(b => b.onclick = () => { haptic(); go(b.dataset.p); });
+  $('#tabbar').innerHTML = NAV.map(([id, l]) => `<button class="tab ${id === p ? 'on' : ''}" data-p="${id}">${ICON[id]}<span>${l}</span></button>`).join('');
+  $$('#tabbar .tab').forEach(b => b.onclick = () => { if (b.dataset.p !== page) go(b.dataset.p); });
   const v = $('#view'); v.innerHTML = '<div class="page"></div>';
-  PAGES[p](v.firstChild); v.scrollTop = 0;
-  renderHeader();
+  PAGES[p](v.firstChild);
+  if (!silent) v.scrollTop = 0;
+  renderHeader(); updateBack();
 }
+const redraw = () => { const v = $('#view'), y = v.scrollTop; go(page, true); v.scrollTop = y; };
 
 /* =====================================================================
-   EARN — Daily bonus
+   EARN
    ===================================================================== */
 function renderEarn(el) {
-  const today = dayKey();
-  const claimed = S.lastClaim === today;
-  const doneCount = claimed ? (S.dayIdx === 0 ? 7 : S.dayIdx) : S.dayIdx;
+  const claimed = S.lastClaim === dayKey();
+  const done = claimed ? (S.dayIdx === 0 ? 7 : S.dayIdx) : S.dayIdx;
   el.innerHTML = `
-    <div class="card">
-      <h2>🎁 Daily Bonus</h2>
-      <div class="sub">প্রতিদিন ক্লেইম করো। একদিন মিস করলে আবার ১ম দিন থেকে শুরু হবে।</div>
+    <section class="hero">
+      <span class="badge">DAILY CHECK-IN</span>
+      <h1>Claim your daily reward</h1>
+      <p class="sub">Check in every day to build your streak and keep the rewards coming.</p>
       <div class="days">
-        ${CONFIG.DAILY.map((r, i) => `
-          <div class="day ${i < doneCount ? 'done' : ''} ${(!claimed && i === S.dayIdx) ? 'now' : ''}">
-            D${i + 1}<b>${i < doneCount ? '✓' : '+' + r}</b>
-          </div>`).join('')}
+        ${CONFIG.DAILY.map((r, i) => `<div class="day ${i < done ? 'done' : ''} ${(!claimed && i === S.dayIdx) ? 'now' : ''}">
+          Day ${i + 1}<b>${i < done ? '✓' : '+' + r}</b></div>`).join('')}
       </div>
+      <div class="progress"><i style="width:${done / 7 * 100}%"></i></div>
       <button class="btn full" id="claimBtn" ${claimed ? 'disabled' : ''}>
-        ${claimed ? 'আজকের বোনাস নেওয়া হয়েছে ✅' : `Claim +${CONFIG.DAILY[S.dayIdx]} ${CONFIG.TOKEN}`}
-      </button>
+        ${claimed ? 'Reward claimed' : `Claim +${CONFIG.DAILY[S.dayIdx]} ${CONFIG.TOKEN}`}</button>
+      <div class="next" id="nextIn"></div>
+    </section>
+    <div class="tiles">
+      <button class="tile" data-go="task"><div class="ti">${ICON.play}</div><b>Watch &amp; Earn</b><span>Ads and partner tasks</span></button>
+      <button class="tile" data-go="refer"><div class="ti">${ICON.refer}</div><b>Invite Friends</b><span>Grow your rewards</span></button>
     </div>`;
-  $('#claimBtn').onclick = () => {
-    if (S.lastClaim === dayKey()) return;
+  $$('[data-go]', el).forEach(b => b.onclick = () => go(b.dataset.go));
+
+  if (claimed) {
+    const tick = () => {
+      const n = new Date(), m = new Date(n.getFullYear(), n.getMonth(), n.getDate() + 1), s = Math.max(0, Math.floor((m - n) / 1000));
+      const p = x => String(x).padStart(2, '0');
+      const t = $('#nextIn'); if (t) t.textContent = `Next reward in ${p(Math.floor(s / 3600))}:${p(Math.floor(s % 3600 / 60))}:${p(s % 60)}`;
+    };
+    tick(); timers.push(setInterval(tick, 1000));
+  }
+  $('#claimBtn').onclick = async e => {
+    const btn = e.currentTarget; if (S.lastClaim === dayKey()) return;
+    btn.classList.add('busy'); await sleep(650);
     const r = CONFIG.DAILY[S.dayIdx];
     S.coin += r; S.lastClaim = dayKey(); S.dayIdx = (S.dayIdx + 1) % 7;
-    addHistory('bonus', 'Daily bonus', r, CONFIG.TOKEN);
-    DB.save(); haptic('medium'); toast(`+${r} ${CONFIG.TOKEN} 🎉`); go('earn');
+    addHistory('Daily check-in', r, CONFIG.TOKEN); DB.save();
+    floatText(`+${r} ${CONFIG.TOKEN}`, btn); haptic.ok(); renderHeader(); redraw();
   };
 }
 
 /* =====================================================================
-   TASK — Ads networks + categories
+   TASKS
    ===================================================================== */
 const AdAdapters = {
-  // আসল SDK বসানোর জায়গা। প্রতিটা ফাংশন true (দেখা শেষ) / false (বাতিল) রিটার্ন করবে।
-  async adsgram(cfg) {
-    const c = window.Adsgram?.init({ blockId: cfg.blockId });
-    try { const r = await c.show(); return !!r.done; } catch (e) { return false; }
+  // Plug in the real SDK calls here. Return true when the ad was fully watched, false if skipped, null if not configured.
+  async adsgram(c) {
+    if (!c.blockId || !window.Adsgram) return null;
+    try { const r = await window.Adsgram.init({ blockId: c.blockId }).show(); return !!r.done; } catch (e) { return false; }
   },
-  async monetag(cfg)  { /* TODO: window['show_' + cfg.zoneId]().then(() => true) */ return null; },
-  async adexium(cfg)  { /* TODO: Adexium widget rewarded show */ return null; },
-  async tadsads(cfg)  { /* TODO: Tads rewarded show */ return null; }
+  async monetag() { return null },
+  async adexium() { return null },
+  async tadsads() { return null }
 };
-
 function simulateAd(name) {
-  return new Promise(res => {
-    let left = CONFIG.AD_SECONDS;
-    openSheet(`<h3>📺 ${esc(name)} Ad</h3><div class="sub">টেস্ট মোড — আসল অ্যাডের বদলে টাইমার।</div>
-      <div class="timer" id="adT">${left}</div>`);
+  return new Promise(async res => {
+    openSheet(name, `<div class="ad-box"><div class="spin"></div><div class="sub">Loading ad…</div></div>`);
     $('#sheet').dataset.lock = '1';
+    await sleep(900);
+    let left = CONFIG.AD_SECONDS;
+    $('.sheet .ad-box').innerHTML = `<div class="sub">Your reward unlocks when the ad ends</div><div class="timer" id="adT">${left}</div>`;
     const iv = setInterval(() => {
       left--; const t = $('#adT'); if (t) t.textContent = left;
       if (left <= 0) { clearInterval(iv); closeSheet(); res(true); }
@@ -230,280 +304,235 @@ function simulateAd(name) {
   });
 }
 async function showAd(net) {
-  if (!CONFIG.SIMULATE_ADS) {
-    const r = await AdAdapters[net.id]?.(net);
-    if (r !== null && r !== undefined) return r;
-  }
+  if (!CONFIG.SIMULATE_ADS) { const r = await AdAdapters[net.id]?.(net); if (r !== null && r !== undefined) return r; }
   return simulateAd(net.name);
 }
-
-function allTasks() {
-  return [...CONFIG.ADMIN_TASKS.map(t => ({ ...t, admin: true })), ...DB.loadTasks()];
-}
-const CATS = [['channel', 'Channel / Group'], ['bot', 'Bot / Mini App'], ['web', 'Web Visit']];
+const CATS = [['channel', 'Channels & Groups'], ['bot', 'Bots & Apps'], ['web', 'Websites']];
+const allTasks = () => [...CONFIG.ADMIN_TASKS.map(t => ({ ...t, admin: true })), ...DB.tasks()];
 
 function renderTask(el) {
   const list = allTasks().filter(t => t.cat === taskCat);
   el.innerHTML = `
-    <h2>📺 Watch & Earn</h2>
-    <div class="nets">
-      ${CONFIG.ADS.map(n => {
-        const c = S.adCount[n.id] || 0, out = c >= n.limit;
-        return `<div class="net">
-          <div class="net-top">
-            <div class="net-ico" style="background:${n.color}">${n.name[0]}</div>
-            <div><div class="net-name">${n.name}</div><div class="net-meta">+${n.reward} ${CONFIG.TOKEN} · ${c}/${n.limit}</div></div>
-          </div>
-          <button class="btn sm full" data-ad="${n.id}" ${out ? 'disabled' : ''}>${ICON.play.replace('<svg', '<svg width="14" height="14"')} ${out ? 'Limit' : 'Watch'}</button>
-        </div>`;
-      }).join('')}
-    </div>
+    <h2>Watch &amp; Earn</h2>
+    <div class="nets">${CONFIG.ADS.map(n => {
+      const c = S.adCount[n.id] || 0, out = c >= n.limit;
+      return `<div class="net"><div class="net-top"><div class="net-ico" style="background:${n.color}">${n.name[0]}</div>
+        <div><div class="net-name">${n.name}</div><div class="net-meta">+${n.reward} ${CONFIG.TOKEN} · ${c}/${n.limit} today</div></div></div>
+        <button class="btn sm full" data-ad="${n.id}" ${out ? 'disabled' : ''} style="padding:10px">${out ? 'Daily limit reached' : ICON.play + ' Watch ad'}</button></div>`;
+    }).join('')}</div>
 
-    <h2>Tasks <button class="btn sm ghost" id="addTask">${ICON.plus.replace('<svg', '<svg width="14" height="14"')} Ad Task</button></h2>
-    <div id="taskList">
-      ${list.length ? list.map(taskHTML).join('') : '<div class="empty">এই ক্যাটাগরিতে এখন কোনো টাস্ক নেই</div>'}
-    </div>
-
-    <div class="cats" style="margin-top:6px">
-      ${CATS.map(([id, label]) => `<button class="cat ${id === taskCat ? 'on' : ''}" data-c="${id}">${ICON[id]}<span>${label}</span></button>`).join('')}
-    </div>`;
+    <h2>Tasks <button class="btn sm ghost" id="addTask">${ICON.plus} Add task</button></h2>
+    ${list.length ? list.map(taskHTML).join('') : '<div class="card empty">No tasks available in this category right now.<br>Check back soon.</div>'}
+    <div class="cats">${CATS.map(([id, l]) => `<button class="cat ${id === taskCat ? 'on' : ''}" data-c="${id}">${ICON[id]}<span>${l}</span></button>`).join('')}</div>`;
 
   $$('[data-ad]', el).forEach(b => b.onclick = async () => {
     const net = CONFIG.ADS.find(n => n.id === b.dataset.ad);
     if ((S.adCount[net.id] || 0) >= net.limit) return;
-    b.disabled = true;
+    b.classList.add('busy');
     const ok = await showAd(net);
     if (ok) {
       S.adCount[net.id] = (S.adCount[net.id] || 0) + 1; S.coin += net.reward;
-      addHistory('ad', net.name + ' ad', net.reward, CONFIG.TOKEN);
-      DB.save(); haptic('medium'); toast(`+${net.reward} ${CONFIG.TOKEN} 🎉`);
-    } else toast('অ্যাড সম্পূর্ণ দেখা হয়নি');
-    go('task');
+      addHistory(`${net.name} ad reward`, net.reward, CONFIG.TOKEN); DB.save();
+      toast(`+${net.reward} ${CONFIG.TOKEN} added to your balance`);
+    } else toast('Watch the full ad to receive your reward', true);
+    renderHeader(); redraw();
   });
-  $$('[data-c]', el).forEach(b => b.onclick = () => { taskCat = b.dataset.c; go('task'); });
+  $$('[data-c]', el).forEach(b => b.onclick = () => { taskCat = b.dataset.c; haptic.tick(); redraw(); });
   $('#addTask', el).onclick = openAddTask;
   $$('[data-t]', el).forEach(b => b.onclick = () => taskAction(b.dataset.t));
-  $$('[data-del]', el).forEach(b => b.onclick = () => {
-    DB.saveTasks(DB.loadTasks().filter(t => t.id !== b.dataset.del)); go('task');
-  });
+  $$('[data-del]', el).forEach(b => b.onclick = () => { DB.saveTasks(DB.tasks().filter(t => t.id !== b.dataset.del)); redraw(); });
 }
-
 function taskHTML(t) {
-  const done = S.done[t.id], st = S.started[t.id];
-  const ready = st && Date.now() - st >= CONFIG.TASK_WAIT_MS;
+  const st = S.started[t.id], ready = st && Date.now() - st >= CONFIG.TASK_VERIFY_MS;
   let btn;
-  if (done) btn = `<button class="btn sm ghost" disabled>Done ✓</button>`;
-  else if (ready) btn = `<button class="btn sm" data-t="${t.id}">Claim</button>`;
-  else if (st) btn = `<button class="btn sm ghost" data-t="${t.id}">Checking…</button>`;
-  else btn = `<button class="btn sm" data-t="${t.id}">Start</button>`;
-  return `<div class="task">
-    <div class="t-ico">${ICON[t.cat]}</div>
+  if (S.done[t.id]) btn = `<button class="btn sm ghost" disabled>Completed</button>`;
+  else if (ready)   btn = `<button class="btn sm" data-t="${t.id}">Claim</button>`;
+  else if (st)      btn = `<button class="btn sm busy" disabled>Verifying</button>`;
+  else              btn = `<button class="btn sm" data-t="${t.id}">Start</button>`;
+  return `<div class="task"><div class="t-ico">${ICON[t.cat]}</div>
     <div class="t-body"><div class="t-title">${esc(t.title)}</div><div class="t-rew">+${fmt(t.reward)} ${CONFIG.TOKEN}</div></div>
-    ${t.admin ? '' : `<button class="t-ico" data-del="${t.id}" style="width:34px;height:34px;color:var(--err)">${ICON.trash}</button>`}
-    ${btn}
-  </div>`;
-}
-
-function openLink(url) {
-  try {
-    if (tg && /^https?:\/\/t\.me\//.test(url)) tg.openTelegramLink(url);
-    else if (tg) tg.openLink(url);
-    else window.open(url, '_blank');
-  } catch (e) { window.open(url, '_blank'); }
+    ${t.admin ? '' : `<button class="x-btn" data-del="${t.id}">${ICON.trash}</button>`}${btn}</div>`;
 }
 function taskAction(id) {
   const t = allTasks().find(x => x.id === id); if (!t || S.done[id]) return;
-  const st = S.started[id];
-  if (!st) {
-    S.started[id] = Date.now(); DB.save(); openLink(t.link);
-    setTimeout(() => { if (page === 'task') go('task'); }, CONFIG.TASK_WAIT_MS + 100);
-    go('task'); return;
+  if (!S.started[id]) {
+    S.started[id] = Date.now(); DB.save(); openLink(t.link); haptic.tap();
+    setTimeout(() => { if (page === 'task' && !sheetOpen()) redraw(); }, CONFIG.TASK_VERIFY_MS + 150);
+    redraw(); return;
   }
-  if (Date.now() - st < CONFIG.TASK_WAIT_MS) return toast('আরেকটু অপেক্ষা করো ⏳');
-  // TODO (backend): এখানে সার্ভারে join/visit ভেরিফাই করবে (getChatMember ইত্যাদি)
-  S.done[id] = true; S.coin += t.reward;
-  addHistory('task', t.title, t.reward, CONFIG.TOKEN);
-  DB.save(); haptic('medium'); toast(`+${t.reward} ${CONFIG.TOKEN} 🎉`); go('task');
+  // Server-side verification (channel membership, visit check, etc.) will be added with the backend.
+  S.done[id] = true; S.coin += t.reward; addHistory(t.title, t.reward, CONFIG.TOKEN); DB.save();
+  toast(`Task completed · +${t.reward} ${CONFIG.TOKEN}`); renderHeader(); redraw();
 }
 function openAddTask() {
-  openSheet(`<h3>➕ Add Task</h3>
+  openSheet('Create a task', `
     <label>Category</label>
     <select class="inp" id="nCat">${CATS.map(([i, l]) => `<option value="${i}" ${i === taskCat ? 'selected' : ''}>${l}</option>`).join('')}</select>
-    <label>Title</label><input class="inp" id="nTitle" maxlength="40" placeholder="Task title">
-    <label>Link</label><input class="inp" id="nLink" placeholder="https://t.me/...">
-    <label>Reward (${CONFIG.TOKEN})</label><input class="inp" id="nRew" type="number" min="1" value="50">
-    <div style="height:14px"></div><button class="btn full" id="nSave">Save Task</button>`);
-  $('#nSave').onclick = () => {
-    const title = $('#nTitle').value.trim(), link = $('#nLink').value.trim(), reward = +$('#nRew').value;
-    if (!title || !/^https?:\/\//.test(link) || !(reward > 0)) return toast('সব তথ্য ঠিকভাবে দাও');
-    const arr = DB.loadTasks(); arr.push({ id: 'c' + Date.now(), cat: $('#nCat').value, title, link, reward });
-    DB.saveTasks(arr); taskCat = $('#nCat').value; closeSheet(); go('task'); toast('Task added ✅');
-  };
+    <label>Title</label><input class="inp" id="nTitle" maxlength="40" placeholder="e.g. Join our community">
+    <label>Link</label><input class="inp" id="nLink" placeholder="https://t.me/yourchannel">
+    <label>Reward per completion (${CONFIG.TOKEN})</label><input class="inp" id="nRew" type="number" inputmode="numeric" min="1" value="50">`,
+    'Create task', () => {
+      const title = $('#nTitle').value.trim(), link = $('#nLink').value.trim(), reward = +$('#nRew').value;
+      if (!title) return toast('Please enter a task title', true);
+      if (!/^https?:\/\/\S+\.\S+/.test(link)) return toast('Please enter a valid link', true);
+      if (!(reward > 0)) return toast('Please enter a valid reward amount', true);
+      const arr = DB.tasks(); arr.push({ id: 'c' + Date.now(), cat: $('#nCat').value, title, link, reward });
+      DB.saveTasks(arr); taskCat = $('#nCat').value; closeSheet(); redraw(); toast('Task created');
+    });
 }
 
 /* =====================================================================
-   REFER — link, forwardable post, top-10 leaderboard
+   REFER
    ===================================================================== */
-function refLink() {
-  return CONFIG.APP_SHORT_NAME
-    ? `https://t.me/${CONFIG.BOT_USERNAME}/${CONFIG.APP_SHORT_NAME}?startapp=ref_${tgUser.id}`
-    : `https://t.me/${CONFIG.BOT_USERNAME}?start=ref_${tgUser.id}`;
-}
-// Telegram Bot API-র sendPhoto এর পেলোড (পরে ব্যাকএন্ডে এটাই পাঠাবে)
-function buildPost() {
-  return {
-    photo: CONFIG.POST_IMAGE,
-    caption: `<b>${CONFIG.POST_TITLE}</b>\n\n${CONFIG.POST_TEXT}`,
-    parse_mode: 'HTML',
-    reply_markup: { inline_keyboard: [[{ text: CONFIG.POST_BUTTON, url: refLink() }]] }
-  };
-}
-const MOCK_LB = [
-  ['Rakib Hasan', 128], ['Anika Rahman', 96], ['Tanvir Ahmed', 81], ['Sadia Islam', 64], ['Mehedi Hasan Rony', 52],
-  ['Nusrat Jahan', 41], ['Fahim Shahriar', 33], ['Mim Akter', 25], ['Sourav Das', 17]
-];
+const refLink = () => CONFIG.APP_SHORT_NAME
+  ? `https://t.me/${CONFIG.BOT_USERNAME}/${CONFIG.APP_SHORT_NAME}?startapp=ref_${tgUser.id}`
+  : `https://t.me/${CONFIG.BOT_USERNAME}?start=ref_${tgUser.id}`;
+
+// Placeholder leaderboard data for the local build; replaced by the database later.
+const MOCK_LB = [['Rakib Hasan', 128], ['Anika Rahman', 96], ['Tanvir Ahmed', 81], ['Sadia Islam', 64], ['Mehedi Hasan', 52],
+  ['Nusrat Jahan', 41], ['Fahim Shahriar', 33], ['Mim Akter', 25], ['Sourav Das', 17]];
+const leaderboard = () => [...MOCK_LB.map(([n, r]) => ({ n, r, me: false })), { n: fullName, r: S.refs, me: true }]
+  .sort((a, b) => b.r - a.r);
+
 function renderRefer(el) {
-  const link = refLink(), post = buildPost();
-  const rows = [...MOCK_LB.map(([n, r]) => ({ n, r, me: false })), { n: fullName, r: S.refs, me: true }]
-    .sort((a, b) => b.r - a.r).slice(0, 10);
+  const link = refLink(), lb = leaderboard(), rank = lb.findIndex(x => x.me) + 1;
   el.innerHTML = `
-    <div class="card">
-      <h2>👥 Invite Friends</h2>
-      <div class="sub">তোমার লিংকে জয়েন করলে প্রতিটি রেফারে বোনাস পাবে।</div>
-      <div class="linkbox"><span id="rl">${esc(link)}</span></div>
+    <section class="hero">
+      <span class="badge">REFERRAL PROGRAM</span>
+      <h1>Invite friends, earn together</h1>
+      <p class="sub">Share your personal invite and get rewarded when friends join Dropixo.</p>
+      <div class="stats">
+        <div class="stat"><b>${fmt(S.refs)}</b><span>Friends invited</span></div>
+        <div class="stat"><b>${rank <= 10 ? '#' + rank : '—'}</b><span>Leaderboard rank</span></div>
+      </div>
+      <div class="linkbox"><span>${esc(link)}</span></div>
       <div class="row2">
-        <button class="btn" id="rCopy">${ICON.copy.replace('<svg', '<svg width="16" height="16"')} Copy</button>
-        <button class="btn ghost" id="rShare">${ICON.share.replace('<svg', '<svg width="16" height="16"')} Share</button>
+        <button class="btn ghost" id="rCopy">${ICON.copy} Copy link</button>
+        <button class="btn" id="rShare">${ICON.share} Share invite</button>
       </div>
-    </div>
+    </section>
 
     <div class="card">
-      <h2>📣 Ready Post</h2>
-      <div class="sub">নিচের পোস্টে ছবি, টাইটেল ও বাটন — সবকিছুতে তোমার রেফার লিংক।</div>
-      <div class="post">
-        <div class="post-img">🎁<img src="${esc(post.photo)}" alt="" onerror="this.remove()"></div>
-        <div class="post-cap">${post.caption.replace(/\n/g, '<br>')}</div>
-        <div class="post-btn">${esc(post.reply_markup.inline_keyboard[0][0].text)}</div>
-      </div>
-      <button class="btn full" id="pShare">${ICON.share.replace('<svg', '<svg width="16" height="16"')} Share Post</button>
+      <h2>How it works</h2>
+      <div class="step"><i>1</i><div><b>Share your invite</b><span>Send your post to friends, groups or channels.</span></div></div>
+      <div class="step"><i>2</i><div><b>Friends join Dropixo</b><span>They open the app through your personal link.</span></div></div>
+      <div class="step"><i>3</i><div><b>Earn rewards</b><span>Rewards are added to your balance automatically.</span></div></div>
     </div>
 
-    <div class="card">
-      <h2>🏆 Top 10 Referrers</h2>
-      ${rows.map((x, i) => `<div class="lb ${x.me ? 'me' : ''}">
-        <div class="rank">${i + 1}</div>
-        <img class="avatar" src="${x.me ? esc(AVATAR) : initialsAvatar(x.n)}" alt="">
-        <div class="lb-name">${esc(x.n)}</div>
-        <div class="lb-ref">${fmt(x.r)} refs</div></div>`).join('')}
-    </div>`;
+    <div class="card"><h2>Top referrers</h2><div id="lb">${'<div class="sk"></div>'.repeat(5)}</div></div>`;
 
-  const shareUrl = 'https://t.me/share/url?url=' + encodeURIComponent(link) + '&text=' + encodeURIComponent(CONFIG.POST_TITLE);
-  $('#rCopy').onclick = () => copy(link, 'Link copied ✅');
-  $('#rShare').onclick = () => openLink(shareUrl);
-  // লোকাল মোডে share-link ব্যবহার হচ্ছে। ব্যাকএন্ডে savePreparedInlineMessage + tg.shareMessage(id) দিয়ে
-  // ছবি+বাটনসহ সম্পূর্ণ পোস্ট ফরওয়ার্ড করা যাবে (buildPost() এর পেলোড ব্যবহার হবে)।
-  $('#pShare').onclick = () => { console.log('POST PAYLOAD', buildPost()); openLink(shareUrl); };
+  $('#rCopy').onclick = () => { haptic.tap(); copy(link, 'Invite link copied'); };
+  $('#rShare').onclick = e => sharePost(e.currentTarget);
+
+  setTimeout(() => {  // simulated fetch delay → skeleton shimmer
+    const box = $('#lb'); if (!box || page !== 'refer') return;
+    box.innerHTML = lb.slice(0, 10).map((x, i) => `<div class="lb ${x.me ? 'me' : ''}">
+      <div class="rank">${i + 1}</div><img class="avatar" src="${x.me ? esc(AVATAR) : initialsAvatar(x.n)}" alt="">
+      <div class="lb-name">${esc(x.n)}</div><div class="lb-ref">${fmt(x.r)} invited</div></div>`).join('');
+  }, 650);
+}
+
+/* Share: the server stores a ready-made post (photo + title + button with this user's referral link)
+   via Bot API savePreparedInlineMessage, then Telegram's native share sheet opens (WebApp.shareMessage). */
+async function sharePost(btn) {
+  btn.classList.add('busy'); haptic.tap();
+  try {
+    if (!inTG || !atLeast('8.0') || !tg.shareMessage) throw new Error('unsupported');
+    const r = await fetch(CONFIG.API_URL + '/api/share-post', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ initData: tg.initData })
+    });
+    const j = await r.json();
+    if (!j.id) throw new Error(j.error || 'no id');
+    tg.shareMessage(j.id, sent => { if (sent) toast('Invite sent'); });
+  } catch (e) {
+    // Fallback: plain Telegram share link (no picture/button)
+    const url = 'https://t.me/share/url?url=' + encodeURIComponent(refLink()) + '&text=' + encodeURIComponent(CONFIG.SHARE_FALLBACK_TEXT);
+    openLink(url);
+  } finally { btn.classList.remove('busy'); }
 }
 
 /* =====================================================================
-   PROFILE — balances, deposit / withdraw / convert
+   PROFILE
    ===================================================================== */
 function renderProfile(el) {
   el.innerHTML = `
-    <div class="p-head">
-      <img class="avatar" src="${esc(AVATAR)}" alt="">
-      <div class="p-name">${esc(fullName)}</div>
-      <div class="p-id">ID: ${tgUser.id}</div>
-    </div>
+    <div class="p-head"><img class="avatar" id="pAv" src="${esc(AVATAR)}" alt="">
+      <div class="p-name">${esc(fullName)}</div><div class="p-id">ID ${tgUser.id}</div></div>
     <div class="bals">
-      <div class="bcard"><small>${CONFIG.TOKEN}</small><b>${fmt(S.coin, 2)}</b></div>
+      <div class="bcard"><small>${CONFIG.TOKEN}</small><b>${fmtBal(S.coin)}</b></div>
       <div class="bcard"><small>USDT</small><b>${fmt(S.usdt, 4)}</b></div>
-      <div class="bcard"><small>Ticket</small><b>${fmt(S.ticket)}</b></div>
+      <div class="bcard"><small>Tickets</small><b>${fmt(S.ticket)}</b></div>
     </div>
     <div class="acts">
       <button class="act" id="aDep"><i>${ICON.receive}</i>Deposit</button>
       <button class="act" id="aWd"><i>${ICON.send}</i>Withdraw</button>
       <button class="act hot" id="aCv"><i>${ICON.swap}</i>Convert</button>
     </div>
-    <div class="card">
-      <h2>History</h2>
-      ${S.history.length ? S.history.slice(0, 8).map(h => `<div class="hist">
-        <div>${esc(h.text)}<small>${new Date(h.t).toLocaleString()}</small></div>
-        <div class="${h.amount >= 0 ? 'plus' : 'minus'}">${h.amount >= 0 ? '+' : ''}${fmt(h.amount, 4)} ${h.unit}</div></div>`).join('')
-        : '<div class="empty">কোনো হিস্ট্রি নেই</div>'}
-    </div>`;
-  $('#aDep').onclick = openDeposit;
-  $('#aWd').onclick = openWithdraw;
-  $('#aCv').onclick = openConvert;
+    <div class="card"><h2>Recent activity</h2>
+      ${S.history.length ? S.history.slice(0, 8).map(h => `<div class="hist"><div>${esc(h.text)}<small>${new Date(h.t).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</small></div>
+        <div class="${h.amount >= 0 ? 'plus' : 'minus'}">${h.amount >= 0 ? '+' : '−'}${fmt(Math.abs(h.amount), 4)} ${h.unit}</div></div>`).join('')
+        : '<div class="empty">Your activity will appear here.</div>'}</div>`;
+  $('#pAv').onerror = e => { e.target.onerror = null; e.target.src = initialsAvatar(fullName); };
+  $('#aDep').onclick = openDeposit; $('#aWd').onclick = openWithdraw; $('#aCv').onclick = openConvert;
 }
 
 function openDeposit() {
-  openSheet(`<h3>⬇️ Deposit USDT</h3>
-    <div class="sub">Network: <b>BEP20 (BSC)</b></div>
-    <div class="linkbox"><span>${CONFIG.DEPOSIT_ADDRESS}</span></div>
-    <button class="btn full" id="dCopy">${ICON.copy.replace('<svg', '<svg width="16" height="16"')} Copy Address</button>
-    <div class="note">⚠️ শুধু BEP20 নেটওয়ার্কে USDT পাঠাও। অন্য নেটওয়ার্কে পাঠালে ফান্ড হারাবে। অটো ডিপোজিট ডিটেক্ট ব্যাকএন্ড হলে চালু হবে।</div>`);
-  $('#dCopy').onclick = () => copy(CONFIG.DEPOSIT_ADDRESS, 'Address copied ✅');
+  openSheet('Deposit USDT', `
+    <div class="sub">Send USDT on the <b>BEP20 (BNB Smart Chain)</b> network to the address below.</div>
+    <div class="addr">${CONFIG.DEPOSIT_ADDRESS}</div>
+    <div class="note">Only send USDT via BEP20. Deposits sent on other networks cannot be recovered.</div>`,
+    'Copy address', () => copy(CONFIG.DEPOSIT_ADDRESS, 'Address copied'));
 }
 
 function openWithdraw() {
-  openSheet(`<h3>⬆️ Withdraw USDT</h3>
-    <div class="sub">Network: <b>BEP20</b> · Binance UID-তে পাঠানো হবে</div>
-    <label>Binance UID</label><input class="inp" id="wUid" inputmode="numeric" placeholder="e.g. 123456789">
-    <label>Amount (USDT) — Balance: ${fmt(S.usdt, 4)}</label>
-    <input class="inp" id="wAmt" type="number" step="any" min="${CONFIG.MIN_WITHDRAW}" placeholder="Min ${CONFIG.MIN_WITHDRAW}">
-    <div style="height:14px"></div><button class="btn full" id="wGo">Submit Withdraw</button>
-    <div class="note">Minimum: ${CONFIG.MIN_WITHDRAW} USDT. রিকোয়েস্ট Pending থাকবে; ব্যাকএন্ড/এডমিন অনুমোদন করবে।</div>`);
-  $('#wGo').onclick = () => {
-    const uid = $('#wUid').value.trim(), amt = +$('#wAmt').value;
-    if (!/^\d{5,15}$/.test(uid)) return toast('সঠিক Binance UID দাও');
-    if (!(amt >= CONFIG.MIN_WITHDRAW)) return toast(`Minimum ${CONFIG.MIN_WITHDRAW} USDT`);
-    if (amt > S.usdt) return toast('ব্যালেন্স যথেষ্ট নেই');
-    S.usdt = +(S.usdt - amt).toFixed(8);
-    addHistory('withdraw', `Withdraw → UID ${uid} (Pending)`, -amt, 'USDT');
-    DB.save(); closeSheet(); toast('Withdraw request submitted ✅'); go('profile');
-  };
+  openSheet('Withdraw USDT', `
+    <div class="sub">Funds are sent via <b>BEP20</b> to your Binance account using your Binance UID.</div>
+    <label>Binance UID</label><input class="inp" id="wUid" inputmode="numeric" placeholder="Enter your Binance UID">
+    <label>Amount (USDT)<a id="wMax">Max ${fmt(S.usdt, 4)}</a></label>
+    <input class="inp" id="wAmt" type="number" inputmode="decimal" step="any" placeholder="Min. ${CONFIG.MIN_WITHDRAW} USDT">
+    <div class="note">Withdrawals are reviewed and processed shortly after you submit a request.</div>`,
+    'Withdraw', async () => {
+      const uid = $('#wUid').value.trim(), amt = +$('#wAmt').value;
+      if (!/^\d{5,15}$/.test(uid)) return toast('Enter a valid Binance UID', true);
+      if (!(amt >= CONFIG.MIN_WITHDRAW)) return toast(`Minimum withdrawal is ${CONFIG.MIN_WITHDRAW} USDT`, true);
+      if (amt > S.usdt) return toast('Insufficient USDT balance', true);
+      if (!await confirmBox(`Withdraw ${amt} USDT to Binance UID ${uid}?`)) return;
+      busy(true); await sleep(700);
+      S.usdt = +(S.usdt - amt).toFixed(8); addHistory(`Withdrawal to Binance · pending`, -amt, 'USDT'); DB.save();
+      busy(false); closeSheet(); toast('Withdrawal request submitted'); redraw();
+    });
+  $('#wMax').onclick = () => { $('#wAmt').value = S.usdt; };
 }
 
-function openConvert() {
-  let dir = 'c2u';   // c2u: coin → USDT, u2c: USDT → coin
-  const draw = () => {
-    const from = dir === 'c2u' ? CONFIG.TOKEN : 'USDT', to = dir === 'c2u' ? 'USDT' : CONFIG.TOKEN;
-    const bal = dir === 'c2u' ? S.coin : S.usdt;
-    openSheet(`<h3>🔄 Convert</h3>
-      <div class="seg">
-        <button data-d="c2u" class="${dir === 'c2u' ? 'on' : ''}">${CONFIG.TOKEN} → USDT</button>
-        <button data-d="u2c" class="${dir === 'u2c' ? 'on' : ''}">USDT → ${CONFIG.TOKEN}</button>
-      </div>
-      <label>Amount (${from}) — Balance: ${fmt(bal, 4)} <a id="cMax" style="color:var(--p);float:right;cursor:pointer">MAX</a></label>
-      <input class="inp" id="cAmt" type="number" step="any" min="0" placeholder="0">
-      <div class="sum" id="cSum">Rate: 1 USDT = ${fmt(CONFIG.RATE)} ${CONFIG.TOKEN} · Fee ${CONFIG.FEE * 100}%</div>
-      <div style="height:14px"></div><button class="btn full" id="cGo">Convert</button>`);
-    $$('[data-d]', $('#sheet')).forEach(b => b.onclick = () => { dir = b.dataset.d; draw(); });
-    $('#cMax').onclick = () => { $('#cAmt').value = bal; upd(); };
-    $('#cAmt').oninput = upd;
-    $('#cGo').onclick = go_;
-    function calc(a) {
-      const gross = dir === 'c2u' ? a / CONFIG.RATE : a * CONFIG.RATE;
-      return { gross, fee: gross * CONFIG.FEE, net: gross * (1 - CONFIG.FEE) };
-    }
-    function upd() {
-      const a = +$('#cAmt').value || 0, r = calc(a), d = dir === 'c2u' ? 4 : 2;
-      $('#cSum').innerHTML = `Fee (${CONFIG.FEE * 100}%): ${fmt(r.fee, d)} ${to}<br>You get: <b>${fmt(r.net, d)} ${to}</b>`;
-    }
-    function go_() {
+function openConvert(dir = 'c2u') {
+  const from = dir === 'c2u' ? CONFIG.TOKEN : 'USDT', to = dir === 'c2u' ? 'USDT' : CONFIG.TOKEN, bal = dir === 'c2u' ? S.coin : S.usdt;
+  const calc = a => { const gross = dir === 'c2u' ? a / CONFIG.RATE : a * CONFIG.RATE; return { fee: gross * CONFIG.FEE, net: gross * (1 - CONFIG.FEE) }; };
+  const dp = dir === 'c2u' ? 4 : 2;
+  openSheet('Convert', `
+    <div class="seg"><button data-d="c2u" class="${dir === 'c2u' ? 'on' : ''}">${CONFIG.TOKEN} → USDT</button><button data-d="u2c" class="${dir === 'u2c' ? 'on' : ''}">USDT → ${CONFIG.TOKEN}</button></div>
+    <label>Amount (${from})<a id="cMax">Max ${fmt(bal, 4)}</a></label>
+    <input class="inp" id="cAmt" type="number" inputmode="decimal" step="any" placeholder="0.00">
+    <div class="sum" id="cSum">Rate: 1 USDT = ${fmt(CONFIG.RATE)} ${CONFIG.TOKEN}<br>Conversion fee: ${CONFIG.FEE * 100}%</div>`,
+    'Convert', async () => {
       const a = +$('#cAmt').value;
-      if (!(a > 0)) return toast('Amount দাও');
-      if (a > bal) return toast('ব্যালেন্স যথেষ্ট নেই');
+      if (!(a > 0)) return toast('Enter an amount to convert', true);
+      if (a > bal) return toast(`Insufficient ${from} balance`, true);
+      busy(true); await sleep(600);
       const r = calc(a);
-      if (dir === 'c2u') { S.coin -= a; S.usdt = +(S.usdt + r.net).toFixed(8); }
-      else               { S.usdt = +(S.usdt - a).toFixed(8); S.coin += r.net; }
-      addHistory('convert', `Convert ${from} → ${to}`, +r.net.toFixed(8), to);
-      DB.save(); closeSheet(); haptic('medium'); toast('Converted ✅'); go('profile');
-    }
-  };
-  draw();
+      if (dir === 'c2u') { S.coin -= a; S.usdt = +(S.usdt + r.net).toFixed(8); } else { S.usdt = +(S.usdt - a).toFixed(8); S.coin += r.net; }
+      addHistory(`Converted ${from} to ${to}`, +r.net.toFixed(8), to); DB.save();
+      busy(false); closeSheet(); toast(`Converted · +${fmt(r.net, dp)} ${to}`); renderHeader(); redraw();
+    });
+  $$('[data-d]', $('#sheet')).forEach(b => b.onclick = () => { haptic.tick(); openConvert(b.dataset.d); });
+  $('#cMax').onclick = () => { $('#cAmt').value = bal; upd(); };
+  $('#cAmt').oninput = upd;
+  function upd() {
+    const r = calc(+$('#cAmt').value || 0);
+    $('#cSum').innerHTML = `Rate: 1 USDT = ${fmt(CONFIG.RATE)} ${CONFIG.TOKEN}<br>Fee (${CONFIG.FEE * 100}%): ${fmt(r.fee, dp)} ${to}<br>You receive: <b>${fmt(r.net, dp)} ${to}</b>`;
+  }
 }
 
-/* ------------------------------ START ------------------------------ */
-go('earn');
+/* ------------------------------ start ------------------------------ */
+renderHeader();
+go('earn', true);
+setTimeout(() => { const s = $('#splash'); s.classList.add('out'); setTimeout(() => s.remove(), 500); }, 1000);
