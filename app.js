@@ -26,10 +26,10 @@ const CONFIG = {
   SHARE_FALLBACK_TEXT: 'Dropixo — watch ads, complete tasks & earn USDT.',
 
   ADS: [
-    { id: 'adzentra', name: 'Adzentra', reward: 5, limit: 20, color: '#0263ff', zoneId: 'az_c679303f6885' },
+    { id: 'adzentra', name: 'Adzentra', reward: 5, limit: 20, color: '#0263ff', zoneId: 'az_drltl3i7epat' },
     { id: 'monetag',  name: 'Monetag',  reward: 5, limit: 10, color: '#7c3aed', zoneId: '' },
     { id: 'adexium',  name: 'Adexium',  reward: 5, limit: 10, color: '#0ea5e9', widgetId: '' },
-    { id: 'adsgram',  name: 'Adsgram',  reward: 5, limit: 10, color: '#f97316', blockId: '' }
+    { id: 'adsgram',  name: 'Adsgram',  reward: 5, limit: 10, color: '#f97316', zoneId: 'az_c679303f6885' }
   ],
 
   // Tasks configured by the admin (will come from the database later)
@@ -280,6 +280,7 @@ function renderEarn(el) {
    TASKS
    ===================================================================== */
 const AdAdapters = {
+  // Interstitial Ad (zoneId: az_drltl3i7epat)
   async adzentra(c) {
     if (!window.AdzentraAds || !c.zoneId) {
       toast('Adzentra SDK not loaded yet', true);
@@ -288,11 +289,15 @@ const AdAdapters = {
     return new Promise((resolve) => {
       let settled = false;
       const done = (ok) => { if (!settled) { settled = true; resolve(!!ok); } };
-      window.AdzentraAds.show({
+      const callFn = typeof window.AdzentraAds.showInterstitial === 'function'
+        ? window.AdzentraAds.showInterstitial
+        : window.AdzentraAds.show;
+      callFn({
+        zoneId: c.zoneId,
         zone: c.zoneId,
-        duration: 10,
+        format: 'Interstitial',
         onReward: function (res) {
-          console.log('Rewarded!', res);
+          console.log('Interstitial completed!', res);
           done(true);
         },
         onClose: function (res) {
@@ -301,9 +306,31 @@ const AdAdapters = {
       });
     });
   },
+  // Reward Ads (zoneId: az_c679303f6885)
   async adsgram(c) {
-    if (!c.blockId || !window.Adsgram) return null;
-    try { const r = await window.Adsgram.init({ blockId: c.blockId }).show(); return !!r.done; } catch (e) { return false; }
+    if (!window.AdzentraAds || !c.zoneId) {
+      toast('Adzentra SDK not loaded yet', true);
+      return false;
+    }
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = (ok) => { if (!settled) { settled = true; resolve(!!ok); } };
+      const callFn = typeof window.AdzentraAds.showReward === 'function'
+        ? window.AdzentraAds.showReward
+        : window.AdzentraAds.show;
+      callFn({
+        zoneId: c.zoneId,
+        zone: c.zoneId,
+        format: 'Reward Ads',
+        onReward: function (res) {
+          console.log('Reward Ads rewarded!', res);
+          done(true);
+        },
+        onClose: function (res) {
+          done(!!(res && res.rewarded));
+        }
+      });
+    });
   },
   async monetag() { return null },
   async adexium() { return null }
