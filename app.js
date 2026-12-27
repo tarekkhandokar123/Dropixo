@@ -20,16 +20,16 @@ const CONFIG = {
   DEPOSIT_ADDRESS: '0x6e27f1aba0cc4e0a39e43efa71c4c2ce9ff46106',
 
   TASK_VERIFY_MS: 8000,
-  SIMULATE_ADS: true,                 // set to false once real ad SDKs are configured
+  SIMULATE_ADS: false,                // real Adzentra SDK enabled
   AD_SECONDS: 5,
 
   SHARE_FALLBACK_TEXT: 'Dropixo — watch ads, complete tasks & earn USDT.',
 
   ADS: [
-    { id: 'monetag', name: 'Monetag', reward: 5, limit: 10, color: '#7c3aed', zoneId: '' },
-    { id: 'adexium', name: 'Adexium', reward: 5, limit: 10, color: '#0ea5e9', widgetId: '' },
-    { id: 'adsgram', name: 'Adsgram', reward: 5, limit: 10, color: '#f97316', blockId: '' },
-    { id: 'tadsads', name: 'Tadsads', reward: 5, limit: 10, color: '#10b981', widgetId: '' }
+    { id: 'adzentra', name: 'Adzentra', reward: 5, limit: 20, color: '#0263ff', zoneId: 'az_c679303f6885' },
+    { id: 'monetag',  name: 'Monetag',  reward: 5, limit: 10, color: '#7c3aed', zoneId: '' },
+    { id: 'adexium',  name: 'Adexium',  reward: 5, limit: 10, color: '#0ea5e9', widgetId: '' },
+    { id: 'adsgram',  name: 'Adsgram',  reward: 5, limit: 10, color: '#f97316', blockId: '' }
   ],
 
   // Tasks configured by the admin (will come from the database later)
@@ -116,7 +116,6 @@ function initialsAvatar(name) {
   const s = `<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#c14ff5"/><stop offset="1" stop-color="#5b3bff"/></linearGradient></defs><rect width="96" height="96" fill="url(#g)"/><text x="48" y="65" font-size="46" font-family="Arial" font-weight="700" text-anchor="middle" fill="#fff">${esc(ch)}</text></svg>`;
   return 'data:image/svg+xml;utf8,' + encodeURIComponent(s);
 }
-// Profile photo comes straight from Telegram and is cached locally (no database fetch on every open)
 function getAvatar() {
   const k = 'dropixo_avatar_' + tgUser.id;
   if (tgUser.photo_url) { try { localStorage.setItem(k, tgUser.photo_url); } catch (e) {} return tgUser.photo_url; }
@@ -281,14 +280,33 @@ function renderEarn(el) {
    TASKS
    ===================================================================== */
 const AdAdapters = {
-  // Plug in the real SDK calls here. Return true when the ad was fully watched, false if skipped, null if not configured.
+  async adzentra(c) {
+    if (!window.AdzentraAds || !c.zoneId) {
+      toast('Adzentra SDK not loaded yet', true);
+      return false;
+    }
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = (ok) => { if (!settled) { settled = true; resolve(!!ok); } };
+      window.AdzentraAds.show({
+        zone: c.zoneId,
+        duration: 10,
+        onReward: function (res) {
+          console.log('Rewarded!', res);
+          done(true);
+        },
+        onClose: function (res) {
+          done(!!(res && res.rewarded));
+        }
+      });
+    });
+  },
   async adsgram(c) {
     if (!c.blockId || !window.Adsgram) return null;
     try { const r = await window.Adsgram.init({ blockId: c.blockId }).show(); return !!r.done; } catch (e) { return false; }
   },
   async monetag() { return null },
-  async adexium() { return null },
-  async tadsads() { return null }
+  async adexium() { return null }
 };
 function simulateAd(name) {
   return new Promise(async res => {
@@ -304,7 +322,10 @@ function simulateAd(name) {
   });
 }
 async function showAd(net) {
-  if (!CONFIG.SIMULATE_ADS) { const r = await AdAdapters[net.id]?.(net); if (r !== null && r !== undefined) return r; }
+  if (!CONFIG.SIMULATE_ADS) {
+    const r = await AdAdapters[net.id]?.(net);
+    if (r !== null && r !== undefined) return r;
+  }
   return simulateAd(net.name);
 }
 const CATS = [['channel', 'Channels & Groups'], ['bot', 'Bots & Apps'], ['web', 'Websites']];
@@ -360,7 +381,6 @@ function taskAction(id) {
     setTimeout(() => { if (page === 'task' && !sheetOpen()) redraw(); }, CONFIG.TASK_VERIFY_MS + 150);
     redraw(); return;
   }
-  // Server-side verification (channel membership, visit check, etc.) will be added with the backend.
   S.done[id] = true; S.coin += t.reward; addHistory(t.title, t.reward, CONFIG.TOKEN); DB.save();
   toast(`Task completed · +${t.reward} ${CONFIG.TOKEN}`); renderHeader(); redraw();
 }
@@ -388,7 +408,6 @@ const refLink = () => CONFIG.APP_SHORT_NAME
   ? `https://t.me/${CONFIG.BOT_USERNAME}/${CONFIG.APP_SHORT_NAME}?startapp=ref_${tgUser.id}`
   : `https://t.me/${CONFIG.BOT_USERNAME}?start=ref_${tgUser.id}`;
 
-// Placeholder leaderboard data for the local build; replaced by the database later.
 const MOCK_LB = [['Rakib Hasan', 128], ['Anika Rahman', 96], ['Tanvir Ahmed', 81], ['Sadia Islam', 64], ['Mehedi Hasan', 52],
   ['Nusrat Jahan', 41], ['Fahim Shahriar', 33], ['Mim Akter', 25], ['Sourav Das', 17]];
 const leaderboard = () => [...MOCK_LB.map(([n, r]) => ({ n, r, me: false })), { n: fullName, r: S.refs, me: true }]
@@ -424,7 +443,7 @@ function renderRefer(el) {
   $('#rCopy').onclick = () => { haptic.tap(); copy(link, 'Invite link copied'); };
   $('#rShare').onclick = e => sharePost(e.currentTarget);
 
-  setTimeout(() => {  // simulated fetch delay → skeleton shimmer
+  setTimeout(() => {
     const box = $('#lb'); if (!box || page !== 'refer') return;
     box.innerHTML = lb.slice(0, 10).map((x, i) => `<div class="lb ${x.me ? 'me' : ''}">
       <div class="rank">${i + 1}</div><img class="avatar" src="${x.me ? esc(AVATAR) : initialsAvatar(x.n)}" alt="">
@@ -432,8 +451,6 @@ function renderRefer(el) {
   }, 650);
 }
 
-/* Share: the server stores a ready-made post (photo + title + button with this user's referral link)
-   via Bot API savePreparedInlineMessage, then Telegram's native share sheet opens (WebApp.shareMessage). */
 async function sharePost(btn) {
   btn.classList.add('busy'); haptic.tap();
   try {
@@ -445,7 +462,6 @@ async function sharePost(btn) {
     if (!j.id) throw new Error(j.error || 'no id');
     tg.shareMessage(j.id, sent => { if (sent) toast('Invite sent'); });
   } catch (e) {
-    // Fallback: plain Telegram share link (no picture/button)
     const url = 'https://t.me/share/url?url=' + encodeURIComponent(refLink()) + '&text=' + encodeURIComponent(CONFIG.SHARE_FALLBACK_TEXT);
     openLink(url);
   } finally { btn.classList.remove('busy'); }
