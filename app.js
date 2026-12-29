@@ -579,3 +579,42 @@ function openConvert(dir = 'c2u') {
 renderHeader();
 go('earn', true);
 setTimeout(() => { const s = $('#splash'); s.classList.add('out'); setTimeout(() => s.remove(), 500); }, 1000);
+
+/* ---------- Adexium rewarded ad ---------- */
+(function () {
+  const WIDGET_ID = '0cbb16a1-47c3-4e46-b83f-fbc83719737d';
+  let widget = null, pending = null, timer = null;
+
+  function finish(ok, msg) {
+    if (!pending) return;
+    clearTimeout(timer);
+    const resolve = pending;
+    pending = null;
+    resolve(ok);
+    if (msg) setTimeout(() => toast(msg, true), 50);
+  }
+
+  function init() {
+    if (widget) return widget;
+    widget = new window.AdexiumWidget({ wid: WIDGET_ID, adFormat: 'interstitial' });
+    widget.on('adReceived', ads => { clearTimeout(timer); widget.displayAd(ads); });
+    widget.on('adPlaybackCompleted', () => finish(true));
+    widget.on('adClosed', () => setTimeout(() => finish(false), 500));
+    widget.on('noAdFound', () => finish(false, 'No ad available right now'));
+    widget.on('requestAdError', () => finish(false, 'Ad failed to load'));
+    return widget;
+  }
+
+  AdAdapters.adexium = async function () {
+    if (!window.AdexiumWidget) {
+      setTimeout(() => toast('Adexium not loaded', true), 50);
+      return false;
+    }
+    if (pending) return false;
+    return new Promise(resolve => {
+      pending = resolve;
+      timer = setTimeout(() => finish(false, 'Ad request timed out'), 10000);
+      init().requestRewardedAd('interstitial');
+    });
+  };
+})();
