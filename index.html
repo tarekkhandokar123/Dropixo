@@ -10,13 +10,13 @@
   <script src="https://ads.adzentra.workers.dev/notif-sdk.js"></script>
   <script src="https://cdn.tgads.space/assets/js/adexium-widget.min.js"></script>
   <link rel="stylesheet" href="style.css">
+  <style>
+    /* অ্যাড কার্ড যেন নিচের মেনু ঢেকে না ফেলে */
+    .az-notif-wrap { bottom: calc(88px + env(safe-area-inset-bottom, 0px)) !important; }
+  </style>
 </head>
 <body>
-<script>
-AdzentraNotifAds.init({
-  zoneId: "az_drltl3i7epat"
-});
-</script>
+
   <div class="aurora"></div>
 
   <!-- Splash / loading screen -->
@@ -43,6 +43,11 @@ AdzentraNotifAds.init({
 
   <script src="app.js"></script>
 
-  <script src="adexium.js"></script>
+  <!-- Adzentra অটো নোটিফিকেশন অ্যাড -->
+  <script>
+    if (window.AdzentraNotifAds) {
+      AdzentraNotifAds.init({ zoneId: 'az_drltl3i7epat' });
+    }
+  </script>
 </body>
 </html>
